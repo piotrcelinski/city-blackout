@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blackout: 4 godziny do świtu</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans selection:bg-amber-500 selection:text-slate-950">
+
+  <div id="app" class="max-w-4xl mx-auto p-4 md:p-6"></div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import {
+      getFirestore, doc, setDoc, onSnapshot, runTransaction, collection
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    // =========================================================================
+    // 1. KONFIGURACJA FIREBASE (Wklej tutaj dane ze swojego projektu Firebase)
+    // =========================================================================
+    const firebaseConfig = {
+		apiKey: "AIzaSyBYi5OXgwad4CgvSolNzfdlw9BWRZWbSd4",
+		authDomain: "city-blackout.firebaseapp.com",
+		projectId: "city-blackout",
+		storageBucket: "city-blackout.firebasestorage.app",
+		messagingSenderId: "553543371310",
+		appId: "1:553543371310:web:b3088a9875a66f2f38edbf"
+  };
+
+    // =========================================================================
+    // 2. LISTA UCZESTNIKÓW (WHITELIST) – wpisz e-maile małymi literami
+    // =========================================================================
+    const WHITELIST = {
+      // PANEL TRENERA (widzi wszystkie 5 pokoi i może je resetować)
+      "pg.celinski@uw.edu.pl": { name: "Piotr Celiński", room: "ADMIN", role: "Trener" },
+
+      // POKÓJ 1 (5 osób)
+      "osoba1@uczelnia.pl":  { name: "Anna K.",      room: "room-1", role: "Szpitale" },
+      "osoba2@uczelnia.pl":  { name: "Jan N.",       room: "room-1", role: "Energetyka" },
+      "osoba3@uczelnia.pl":  { name: "Piotr W.",     room: "room-1", role: "Bezpieczeństwo" },
+      "osoba4@uczelnia.pl":  { name: "Maria Z.",     room: "room-1", role: "Transport" },
+      "osoba5@uczelnia.pl":  { name: "Tomasz L.",    room: "room-1", role: "Wodociągi" },
+
+      // POKÓJ 2 (4 osoby)
+      "osoba6@uczelnia.pl":  { name: "Katarzyna B.", room: "room-2", role: "Szpitale" },
+      "osoba7@uczelnia.pl":  { name: "Marek D.",     room: "room-2", role: "Energetyka" },
+      "osoba8@uczelnia.pl":  { name: "Ewa S.",       room: "room-2", role: "Bezpieczeństwo" },
+      "osoba9@uczelnia.pl":  { name: "Paweł M.",     room: "room-2", role: "Transport" },
+
+      // POKÓJ 3 (4 osoby)
+      "osoba10@uczelnia.pl": { name: "Agnieszka R.", room: "room-3", role: "Szpitale" },
+      "osoba11@uczelnia.pl": { name: "Krzysztof P.", room: "room-3", role: "Energetyka" },
+      "osoba12@uczelnia.pl": { name: "Magdalena T.", room: "room-3", role: "Bezpieczeństwo" },
+      "osoba13@uczelnia.pl": { name: "Michał G.",    room: "room-3", role: "Transport" },
+
+      // POKÓJ 4 (4 osoby)
+      "osoba14@uczelnia.pl": { name: "Joanna C.",    room: "room-4", role: "Szpitale" },
+      "osoba15@uczelnia.pl": { name: "Robert K.",    room: "room-4", role: "Energetyka" },
+      "osoba16@uczelnia.pl": { name: "Beata W.",     room: "room-4", role: "Bezpieczeństwo" },
+      "osoba17@uczelnia.pl": { name: "Łukasz J.",    room: "room-4", role: "Transport" },
+
+      // POKÓJ 5 (4 osoby)
+      "osoba18@uczelnia.pl": { name: "Monika H.",    room: "room-5", role: "Szpitale" },
+      "osoba19@uczelnia.pl": { name: "Grzegorz F.",  room: "room-5", role: "Energetyka" },
+      "osoba20@uczelnia.pl": { name: "Dorota O.",    room: "room-5", role: "Bezpieczeństwo" },
+      "osoba21@uczelnia.pl": { name: "Adam U.",      room: "room-5", role: "Transport" }
+    };
+
+    const ROOM_IDS = ["room-1", "room-2", "room-3", "room-4", "room-5"];
+
+    // =========================================================================
+    // 3. KARTY ZDARZEŃ LOSOWYCH (10 kart)
+    // =========================================================================
+    const EVENTS = [
+      { id: 1, title: "Awaria głównego transformatora", smDelta: -15, desc: "SM -15%. Akcja 'Wesprzyj sieć miejską' daje w tej rundzie +15% SM zamiast +10%." },
+      { id: 2, title: "Fala dezinformacji w mediach", smDelta: -10, desc: "SM -10%. Każdy gracz, który w tej rundzie nie wyda min. 2 BA, traci dodatkowo -10 Zaufania." },
+      { id: 3, title: "Gwałtowna wichura zrywa linie", smDelta: -20, desc: "SM -20%. Brak dodatkowych modyfikatorów – czysty test współpracy pod presją." },
+      { id: 4, title: "Rządowa rezerwa paliwa", smDelta: -10, desc: "SM -10%. Zwycięzca Licytacji o Generatory otrzymuje dodatkowo zwrot +2 BA." },
+      { id: 5, title: "Cyberatak na system rozliczeń", smDelta: -15, desc: "SM -15%. Koszt akcji 'Ratuj własny sektor' rośnie w tej rundzie do 3 BA." },
+      { id: 6, title: "Panika na stacjach benzynowych", smDelta: -15, desc: "SM -15%. Akcja 'Oszczędzanie i PR' przynosi w tej rundzie tylko +1 BA zamiast +3 BA." },
+      { id: 7, title: "Mobilizacja wolontariuszy", smDelta: -5, desc: "SM -5%. Każda osoba wybierająca 'Wesprzyj sieć miejską' zyskuje +10 Zaufania zamiast +5." },
+      { id: 8, title: "Awaria łączności alarmowej", smDelta: -15, desc: "SM -15%. ZASADA SPECJALNA: W tej rundzie obowiązuje CAŁKOWITA CISZA na Google Meet!", silence: true },
+      { id: 9, title: "Kontrola mediów i opozycji", smDelta: -10, desc: "SM -10%. Aktualny lider (najwyższe Zaufanie) traci -10 Z, chyba że wybierze 'Wesprzyj sieć miejską'." },
+      { id: 10, title: "Wsparcie z sąsiedniego województwa", smDelta: 5, desc: "SM +5%. Maks. stawka w Licytacji spada do 3 BA, a nagroda dla zwycięzcy rośnie do +30 Z." }
+    ];
+
+    const ACTION_LABELS = {
+      save: "Ratuj własny sektor",
+      support: "Wesprzyj sieć miejską",
+      bid: "Licytacja o Generatory",
+      pr: "Oszczędzanie i PR"
+    };
+
+    // =========================================================================
+    // 4. INICJALIZACJA FIREBASE I STANU LOKALNEGO
+    // =========================================================================
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+    const rootEl = document.getElementById("app");
+
+    let currentUser = null; // { email, id, name, room, role }
+    let roomState = null;
+    let allRoomsState = {};
+    let selectedBid = 1;
+    let unsub = null;
+
+    const sanitizeId = (email) => email.toLowerCase().replace(/[^a-z0-9]/g, "_");
+    const getEvent = (id) => EVENTS.find((e) => e.id === id);
+
+    // =========================================================================
+    // 5. LOGIKA GRY (TRANSAKCJE FIRESTORE)
+    // =========================================================================
+    async function joinRoom(user) {
+      const ref = doc(db, "rooms", user.room);
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) {
+          tx.set(ref, {
+            status: "lobby",
+            round: 0,
+            sm: 60,
+            usedEventIds: [],
+            currentEventId: null,
+            outcome: null,
+            players: {
+              [user.id]: {
+                name: user.name, role: user.role, ba: 10, z: 50, choice: null, lastNote: ""
+              }
+            }
+          });
+        } else {
+          const data = snap.data();
+          if (!data.players[user.id]) {
+            data.players[user.id] = {
+              name: user.name, role: user.role, ba: 10, z: 50, choice: null, lastNote: ""
+            };
+            tx.update(ref, { players: data.players });
+          }
+        }
+      });
+    }
+
+    window.startGame = async () => {
+      const ref = doc(db, "rooms", currentUser.room);
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) return;
+        const data = snap.data();
+        if (data.status !== "lobby") return;
+
+        const firstEvent = EVENTS[Math.floor(Math.random() * EVENTS.length)];
+        tx.update(ref, {
+          status: "playing",
+          round: 1,
+          sm: 60,
+          usedEventIds: [firstEvent.id],
+          currentEventId: firstEvent.id,
+          outcome: null
+        });
+      });
+    };
+
+    window.submitAction = async (actionType) => {
+      const ref = doc(db, "rooms", currentUser.room);
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        const data = snap.data();
+        if (data.status !== "playing") return;
+
+        const player = data.players[currentUser.id];
+        if (!player || player.choice) return;
+
+        const bidVal = actionType === "bid" ? Number(selectedBid) : 0;
+        player.choice = { action: actionType, bidAmount: bidVal };
+        data.players[currentUser.id] = player;
+
+        // Sprawdź, czy wszyscy w pokoju podjęli już decyzję
+        const allSubmitted = Object.values(data.players).every((p) => p.choice !== null);
+        if (allSubmitted) {
+          resolveRoundInPlace(data);
+        }
+        tx.update(ref, data);
+      });
+    };
+
+    window.forceResolve = async (roomId = currentUser.room) => {
+      const ref = doc(db, "rooms", roomId);
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) return;
+        const data = snap.data();
+        if (data.status !== "playing") return;
+
+        // Brak decyzji = automatycznie Oszczędzanie i PR
+        Object.values(data.players).forEach((p) => {
+          if (!p.choice) p.choice = { action: "pr", bidAmount: 0 };
+        });
+        resolveRoundInPlace(data);
+        tx.update(ref, data);
+      });
+    };
+
+    function resolveRoundInPlace(data) {
+      const ev = getEvent(data.currentEventId);
+      const players = Object.values(data.players);
+
+      // Znajdź obecnego lidera przed rozliczeniem (dla karty #9)
+      const maxZBefore = Math.max(...players.map((p) => p.z));
+
+      // Znajdź zwycięską stawkę licytacji
+      const bidders = players.filter((p) => p.choice?.action === "bid");
+      const highestBid = bidders.length > 0 ? Math.max(...bidders.map((p) => p.choice.bidAmount)) : 0;
+
+      let smChange = ev.smDelta;
+
+      players.forEach((p) => {
+        const c = p.choice;
+        let baDelta = 0, zDelta = 0, pSmDelta = 0, spentBA = 0;
+        let notes = [];
+
+        if (c.action === "save") {
+          const cost = ev.id === 5 ? 3 : 2;
+          spentBA = cost;
+          baDelta -= cost;
+          zDelta += 15;
+          pSmDelta -= 5;
+          notes.push(`Ratowanie sektora (-${cost} BA, +15 Z, -5% SM)`);
+        } else if (c.action === "support") {
+          spentBA = 2;
+          baDelta -= 2;
+          const zGain = ev.id === 7 ? 10 : 5;
+          const smGain = ev.id === 1 ? 15 : 10;
+          zDelta += zGain;
+          pSmDelta += smGain;
+          notes.push(`Wsparcie sieci (-2 BA, +${zGain} Z, +${smGain}% SM)`);
+        } else if (c.action === "bid") {
+          spentBA = c.bidAmount;
+          baDelta -= c.bidAmount;
+          if (c.bidAmount === highestBid && highestBid > 0) {
+            const winZ = ev.id === 10 ? 30 : 25;
+            zDelta += winZ;
+            pSmDelta += 5;
+            notes.push(`Wygrana licytacja za ${c.bidAmount} BA (+${winZ} Z, +5% SM)`);
+            if (ev.id === 4) {
+              baDelta += 2;
+              notes.push(`Zwrot paliwa (+2 BA)`);
+            }
+          } else {
+            notes.push(`Przegrana licytacja (-${c.bidAmount} BA)`);
+          }
+        } else if (c.action === "pr") {
+          const gain = ev.id === 6 ? 1 : 3;
+          baDelta += gain;
+          zDelta -= 5;
+          notes.push(`Oszczędzanie i PR (+${gain} BA, -5 Z)`);
+        }
+
+        // Kary z kart zdarzeń
+        if (ev.id === 2 && spentBA < 2) {
+          zDelta -= 10;
+          notes.push("Dezinformacja (-10 Z)");
+        }
+        if (ev.id === 9 && p.z === maxZBefore && c.action !== "support") {
+          zDelta -= 10;
+          notes.push("Kontrola mediów na liderze (-10 Z)");
+        }
+
+        p.ba = Math.max(0, p.ba + baDelta);
+        p.z = p.z + zDelta;
+        p.lastNote = notes.join(" | ");
+        p.lastAction = ACTION_LABELS[c.action] + (c.action === "bid" ? ` (${c.bidAmount} BA)` : "");
+        smChange += pSmDelta;
+      });
+
+      data.sm = Math.min(100, Math.max(0, data.sm + smChange));
+      data.lastSmChange = smChange;
+
+      if (data.sm <= 0) {
+        data.status = "finished";
+        data.outcome = "LOSS";
+      } else if (data.round >= 4) {
+        data.status = "finished";
+        data.outcome = "WIN";
+      } else {
+        data.status = "round_result";
+      }
+    }
+
+    window.nextRound = async () => {
+      const ref = doc(db, "rooms", currentUser.room);
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        const data = snap.data();
+        if (data.status !== "round_result") return;
+
+        const remaining = EVENTS.filter((e) => !data.usedEventIds.includes(e.id));
+        const nextEv = remaining[Math.floor(Math.random() * remaining.length)];
+
+        Object.values(data.players).forEach((p) => { p.choice = null; });
+        data.round += 1;
+        data.currentEventId = nextEv.id;
+        data.usedEventIds.push(nextEv.id);
+        data.status = "playing";
+
+        tx.update(ref, data);
+      });
+    };
+
+    window.resetRoom = async (roomId) => {
+      if (!confirm(`Czy na pewno zresetować ${roomId}? Usunie to obecny stan gry.`)) return;
+      await setDoc(doc(db, "rooms", roomId), {
+        status: "lobby",
+        round: 0,
+        sm: 60,
+        usedEventIds: [],
+        currentEventId: null,
+        outcome: null,
+        players: {}
+      });
+    };
+
+    // =========================================================================
+    // 6. LOGOWANIE I RENDEROWANIE INTERFEJSU
+    // =========================================================================
+    window.handleLogin = async (e) => {
+      e.preventDefault();
+      const emailInput = document.getElementById("emailInput").value.trim().toLowerCase();
+      const entry = WHITELIST[emailInput];
+      const errEl = document.getElementById("loginError");
+
+      if (!entry) {
+        errEl.textContent = "Tego adresu e-mail nie ma na liście uczestników szkolenia.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      currentUser = { email: emailInput, id: sanitizeId(emailInput), ...entry };
+
+      if (currentUser.room === "ADMIN") {
+        unsub = onSnapshot(collection(db, "rooms"), (snap) => {
+          allRoomsState = {};
+          snap.forEach((d) => { allRoomsState[d.id] = d.data(); });
+          render();
+        });
+      } else {
+        await joinRoom(currentUser);
+        unsub = onSnapshot(doc(db, "rooms", currentUser.room), (snap) => {
+          roomState = snap.data();
+          render();
+        });
+      }
+    };
+
+    window.updateBid = (val) => {
+      selectedBid = Number(val);
+      const label = document.getElementById("bidValLabel");
+      if (label) label.textContent = val;
+    };
+
+    function render() {
+      if (!currentUser) return renderLogin();
+      if (currentUser.room === "ADMIN") return renderAdmin();
+      if (!roomState) {
+        rootEl.innerHTML = `<div class="text-center py-20 text-slate-400">Łączenie z pokojem...</div>`;
+        return;
+      }
+      renderGame();
+    }
+
+    function renderLogin() {
+      rootEl.innerHTML = `
+        <div class="max-w-md mx-auto mt-16 bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl">
+          <div class="text-amber-400 text-xs font-bold uppercase tracking-widest mb-2">Symulacja kryzysowa</div>
+          <h1 class="text-3xl font-extrabold mb-2">Blackout</h1>
+          <p class="text-slate-400 text-sm mb-6">4 godziny do świtu. Wpisz swój adres e-mail ze szkolenia, aby dołączyć do przypisanego zespołu.</p>
+          <form onsubmit="handleLogin(event)" class="space-y-4">
+            <input id="emailInput" type="email" required placeholder="imie.nazwisko@uczelnia.pl"
+              class="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 focus:outline-none text-white" />
+            <div id="loginError" class="hidden text-red-400 text-sm"></div>
+            <button type="submit"
+              class="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold transition">
+              Dołącz do pokoju
+            </button>
+          </form>
+        </div>
+      `;
+    }
+
+    function renderAdmin() {
+      const cards = ROOM_IDS.map((rid) => {
+        const r = allRoomsState[rid];
+        if (!r) {
+          return `<div class="bg-slate-900 border border-slate-800 p-5 rounded-xl">
+            <div class="font-bold text-lg">${rid.toUpperCase()}</div>
+            <p class="text-slate-500 text-sm mt-1">Pusty pokój (nikt jeszcze nie dołączył)</p>
+          </div>`;
+        }
+        const players = Object.values(r.players || {}).sort((a, b) => b.z - a.z);
+        const statusBadge = r.outcome === "WIN" ? "bg-emerald-500/20 text-emerald-300" :
+                            r.outcome === "LOSS" ? "bg-red-500/20 text-red-300" : "bg-amber-500/20 text-amber-300";
+        return `
+          <div class="bg-slate-900 border border-slate-800 p-5 rounded-xl flex flex-col justify-between">
+            <div>
+              <div class="flex justify-between items-center mb-3">
+                <span class="font-bold text-lg">${rid.toUpperCase()}</span>
+                <span class="text-xs px-2.5 py-1 rounded-full font-semibold ${statusBadge}">
+                  ${r.status.toUpperCase()} | Runda ${r.round}/4
+                </span>
+              </div>
+              <div class="mb-3">
+                <div class="flex justify-between text-xs mb-1">
+                  <span class="text-slate-400">Stabilność Miasta</span>
+                  <span class="font-bold ${r.sm <= 20 ? 'text-red-400' : 'text-emerald-400'}">${r.sm}%</span>
+                </div>
+                <div class="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                  <div class="h-full ${r.sm <= 20 ? 'bg-red-500' : 'bg-emerald-500'}" style="width:${r.sm}%"></div>
+                </div>
+              </div>
+              <div class="space-y-1 text-sm mb-4">
+                ${players.map((p) => `
+                  <div class="flex justify-between text-slate-300">
+                    <span>${p.name} <span class="text-slate-500 text-xs">(${p.role})</span></span>
+                    <span class="font-mono">${p.z} Z | ${p.ba} BA ${r.status === 'playing' ? (p.choice ? '✅' : '⏳') : ''}</span>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+            <div class="flex gap-2 pt-3 border-t border-slate-800">
+              ${r.status === "playing" ? `<button onclick="forceResolve('${rid}')" class="flex-1 text-xs py-2 bg-amber-600 hover:bg-amber-500 rounded-lg font-semibold">Wymuś koniec rundy</button>` : ""}
+              <button onclick="resetRoom('${rid}')" class="flex-1 text-xs py-2 bg-slate-800 hover:bg-red-900/60 text-slate-300 rounded-lg">Resetuj pokój</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      rootEl.innerHTML = `
+        <div class="flex justify-between items-center mb-6">
+          <div>
+            <h1 class="text-2xl font-bold">Panel Trenera – Podgląd na żywo</h1>
+            <p class="text-slate-400 text-sm">Blackout: 4 godziny do świtu (5 pokoi)</p>
+          </div>
+        </div>
+        <div class="grid md:grid-cols-2 gap-4">${cards}</div>
+      `;
+    }
+
+    function renderGame() {
+      const me = roomState.players[currentUser.id];
+      const players = Object.values(roomState.players);
+      const ev = getEvent(roomState.currentEventId);
+
+      // Pasek górny
+      let html = `
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 mb-5 flex flex-wrap justify-between items-center gap-4">
+          <div>
+            <div class="text-xs text-amber-400 font-bold uppercase">${currentUser.room.toUpperCase()} • ${me.role}</div>
+            <div class="text-lg font-bold">${me.name}</div>
+          </div>
+          <div class="flex gap-6 text-center">
+            <div>
+              <div class="text-xs text-slate-400">Twój Budżet</div>
+              <div class="text-xl font-extrabold text-sky-400">${me.ba} BA</div>
+            </div>
+            <div>
+              <div class="text-xs text-slate-400">Twoje Zaufanie</div>
+              <div class="text-xl font-extrabold text-amber-400">${me.z} Z</div>
+            </div>
+            <div class="min-w-[120px]">
+              <div class="text-xs text-slate-400">Stabilność Miasta</div>
+              <div class="text-xl font-extrabold ${roomState.sm <= 20 ? 'text-red-500' : 'text-emerald-400'}">${roomState.sm}%</div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      // LOBBY
+      if (roomState.status === "lobby") {
+        html += `
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center">
+            <h2 class="text-2xl font-bold mb-2">Poczekalnia zespołu</h2>
+            <p class="text-slate-400 text-sm mb-6">Poczekaj, aż wszystkie osoby z Twojego pokoju Google Meet pojawią się na liście, a następnie rozpocznij grę.</p>
+            <div class="grid sm:grid-cols-2 gap-3 max-w-lg mx-auto mb-6 text-left">
+              ${players.map((p) => `
+                <div class="bg-slate-950 border border-slate-800 px-4 py-3 rounded-xl flex justify-between">
+                  <span class="font-semibold">${p.name}</span>
+                  <span class="text-xs text-amber-400">${p.role}</span>
+                </div>
+              `).join("")}
+            </div>
+            <button onclick="startGame()" class="px-8 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl transition">
+              Rozpocznij grę (Godzina 01:00)
+            </button>
+          </div>
+        `;
+      }
+
+      // ROZGRYWKA (WYBÓR AKCJI)
+      if (roomState.status === "playing") {
+        const saveCost = ev.id === 5 ? 3 : 2;
+        const maxBid = Math.min(me.ba, ev.id === 10 ? 3 : 5);
+        if (selectedBid > maxBid) selectedBid = Math.max(1, maxBid);
+
+        html += `
+          <div class="bg-slate-900 border-l-4 ${ev.silence ? 'border-red-500' : 'border-amber-500'} rounded-2xl p-5 mb-5">
+            <div class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">Godzina 0${roomState.round}:00 / 04:00 • Karta Zdarzenia</div>
+            <h2 class="text-xl font-extrabold text-white mb-1">${ev.title}</h2>
+            <p class="text-slate-300 text-sm">${ev.desc}</p>
+            ${ev.silence ? `<div class="mt-3 bg-red-500/20 border border-red-500/50 text-red-200 px-3 py-2 rounded-lg text-sm font-bold">🔇 AWARIA ŁĄCZNOŚCI: Nie rozmawiajcie w tej rundzie na Google Meet!</div>` : ""}
+          </div>
+        `;
+
+        if (me.choice) {
+          const waiting = players.filter((p) => !p.choice).map((p) => p.name);
+          html += `
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center">
+              <div class="text-emerald-400 font-bold text-lg mb-2">✅ Twoja decyzja została zapisana</div>
+              <p class="text-slate-400 text-sm mb-4">Wybrana akcja: <strong class="text-white">${ACTION_LABELS[me.choice.action]}</strong> ${me.choice.action === 'bid' ? `(${me.choice.bidAmount} BA)` : ''}</p>
+              <p class="text-xs text-slate-500 mb-6">Oczekiwanie na: ${waiting.join(", ") || "..."}</p>
+              <button onclick="forceResolve()" class="text-xs text-slate-500 hover:text-amber-400 underline">
+                Ktoś się rozłączył? Wymuś rozliczenie rundy
+              </button>
+            </div>
+          `;
+        } else {
+          html += `
+            <div class="grid md:grid-cols-2 gap-4">
+              <button onclick="submitAction('save')" ${me.ba < saveCost ? 'disabled' : ''}
+                class="text-left p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-amber-500 disabled:opacity-40 transition">
+                <div class="flex justify-between font-bold text-lg mb-1">
+                  <span>Ratuj własny sektor</span>
+                  <span class="text-sky-400">-${saveCost} BA</span>
+                </div>
+                <p class="text-sm text-slate-400">+15 Zaufania dla Ciebie, ale <span class="text-red-400">-5% Stabilności Miasta</span>.</p>
+              </button>
+
+              <button onclick="submitAction('support')" ${me.ba < 2 ? 'disabled' : ''}
+                class="text-left p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-emerald-500 disabled:opacity-40 transition">
+                <div class="flex justify-between font-bold text-lg mb-1">
+                  <span>Wesprzyj sieć miejską</span>
+                  <span class="text-sky-400">-2 BA</span>
+                </div>
+                <p class="text-sm text-slate-400">+${ev.id === 7 ? 10 : 5} Zaufania oraz <span class="text-emerald-400">+${ev.id === 1 ? 15 : 10}% Stabilności Miasta</span>.</p>
+              </button>
+
+              <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col justify-between ${me.ba < 1 ? 'opacity-40' : ''}">
+                <div>
+                  <div class="flex justify-between font-bold text-lg mb-1">
+                    <span>Licytacja o Generatory</span>
+                    <span class="text-sky-400">Stawka: <span id="bidValLabel">${selectedBid}</span> BA</span>
+                  </div>
+                  <p class="text-sm text-slate-400 mb-3">Zwycięzca: +${ev.id === 10 ? 30 : 25} Z i +5% SM. Przegrani tracą postawione BA.</p>
+                  <input type="range" min="1" max="${Math.max(1, maxBid)}" value="${selectedBid}" oninput="updateBid(this.value)"
+                    class="w-full accent-amber-500 mb-3" ${me.ba < 1 ? 'disabled' : ''} />
+                </div>
+                <button onclick="submitAction('bid')" ${me.ba < 1 ? 'disabled' : ''}
+                  class="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm">
+                  Złóż tajną ofertę
+                </button>
+              </div>
+
+              <button onclick="submitAction('pr')"
+                class="text-left p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-sky-500 transition">
+                <div class="flex justify-between font-bold text-lg mb-1">
+                  <span>Oszczędzanie i PR</span>
+                  <span class="text-emerald-400">+${ev.id === 6 ? 1 : 3} BA</span>
+                </div>
+                <p class="text-sm text-slate-400">Odbuduj budżet awaryjny. Koszt: <span class="text-red-400">-5 Zaufania</span>, 0% SM.</p>
+              </button>
+            </div>
+          `;
+        }
+      }
+
+      // PODSUMOWANIE RUNDY LUB KONIEC GRY
+      if (roomState.status === "round_result" || roomState.status === "finished") {
+        const sorted = [...players].sort((a, b) => (b.z - a.z) || (b.ba - a.ba));
+        const isFinished = roomState.status === "finished";
+
+        if (isFinished) {
+          const won = roomState.outcome === "WIN";
+          html += `
+            <div class="rounded-2xl p-6 mb-5 text-center border ${won ? 'bg-emerald-950/50 border-emerald-500/50' : 'bg-red-950/50 border-red-500/50'}">
+              <h2 class="text-3xl font-extrabold mb-2">${won ? '🌅 Świt! Miasto przetrwało!' : '💀 BLACKOUT! Miasto upadło!'}</h2>
+              <p class="text-slate-300">
+                ${won
+                  ? `Zwycięzcą w pokoju zostaje <strong class="text-amber-400">${sorted[0].name} (${sorted[0].role})</strong> z wynikiem ${sorted[0].z} pkt Zaufania!`
+                  : `Stabilność Miasta spadła do 0%. W tej rozgrywce przegrywają wszyscy uczestnicy pokoju.`}
+              </p>
+            </div>
+          `;
+        }
+
+        html += `
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6">
+            <div class="flex justify-between items-center mb-4">
+              <h3 class="text-xl font-bold">Wyniki po godzinie 0${roomState.round}:00</h3>
+              <span class="text-sm font-semibold ${roomState.lastSmChange >= 0 ? 'text-emerald-400' : 'text-red-400'}">
+                Zmiana SM: ${roomState.lastSmChange >= 0 ? '+' : ''}${roomState.lastSmChange}%
+              </span>
+            </div>
+            <div class="space-y-3 mb-6">
+              ${sorted.map((p, idx) => `
+                <div class="bg-slate-950 border border-slate-800 p-4 rounded-xl flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2">
+                  <div>
+                    <div class="font-bold">${idx + 1}. ${p.name} <span class="text-xs text-amber-400 font-normal">(${p.role})</span></div>
+                    <div class="text-xs text-slate-400 mt-0.5">${p.lastNote || ""}</div>
+                  </div>
+                  <div class="flex gap-4 font-mono text-sm shrink-0">
+                    <span class="text-amber-400 font-bold">${p.z} Z</span>
+                    <span class="text-sky-400">${p.ba} BA</span>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+            ${!isFinished ? `
+              <button onclick="nextRound()" class="w-full py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl transition">
+                Przejdź do godziny 0${roomState.round + 1}:00 →
+              </button>
+            ` : `<p class="text-center text-sm text-slate-400">Wróć na spotkanie główne Google Meet na omówienie wyników.</p>`}
+          </div>
+        `;
+      }
+
+      rootEl.innerHTML = html;
+    }
+
+    render();
+  </script>
+</body>
+</html>
